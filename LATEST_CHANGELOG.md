@@ -1,6 +1,6 @@
-## v1.3.25-pre.1 (prerelease)
+## v1.3.25 (patch)
 
 Changes since v1.3.24:
 
-- Bump Polyfill from 11.4.5 to 12.0.0 (dependabot[bot])
+- ci: call the shared Update SDKs workflow instead of the inline script (#225) (matt-edmondson)
 
