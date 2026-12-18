@@ -722,11 +722,10 @@ Changes since v1.0.0:
 
 - Bump the microsoft group with 1 update (dependabot[bot])
 
-## v1.0.0
-
-Changes since v1.0.0-pre.24:
+## v1.0.0 (major)
 
 - Add TAGS.md with NuGet package tags (matt-edmondson)
+- Initial commit (matt-edmondson)
 
 ## v1.0.0-pre.24 (prerelease)
 
