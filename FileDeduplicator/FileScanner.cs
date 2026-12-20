@@ -21,10 +21,11 @@ internal static class FileScanner
 	/// through the walk and abandoned the whole scan -- a restricted share or an OS-protected folder
 	/// anywhere under the root was enough.
 	/// <para>
-	/// <see cref="FileAttributes.ReparsePoint"/> is skipped so a directory symlink pointing at one of
-	/// its own ancestors cannot be descended into indefinitely. It skips linked files too, which
-	/// suits a deduplicator: a symlink is not a second copy, so deleting one reclaims nothing and
-	/// hashing through it would report content as duplicated with itself.
+	/// <see cref="FileAttributes.ReparsePoint"/> is deliberately not skipped here. On Windows it also
+	/// marks OneDrive and other cloud-synced files and folders and files on a deduplicated volume,
+	/// none of which is a link, and an attribute skip runs before any predicate, so a whole cloud
+	/// folder was left out of the scan with no warning (ktsu-dev/FileDeduplicator#153). Links are
+	/// left out by <see cref="IsLink"/> in <see cref="ScanForFiles"/> instead.
 	/// </para>
 	/// <para>
 	/// <see cref="FileAttributes.Hidden"/> and <see cref="FileAttributes.System"/> are deliberately
@@ -36,12 +37,41 @@ internal static class FileScanner
 	/// those out itself through <see cref="FileType.IsRegularFile"/>.
 	/// </para>
 	/// </remarks>
-	private static readonly EnumerationOptions WalkOptions = new()
+	internal static readonly EnumerationOptions WalkOptions = new()
 	{
 		RecurseSubdirectories = true,
 		IgnoreInaccessible = true,
-		AttributesToSkip = FileAttributes.ReparsePoint,
+		AttributesToSkip = 0,
 	};
+
+	/// <summary>
+	/// Whether an entry is a link -- a symlink or a junction -- which the walk neither scans nor
+	/// descends into.
+	/// </summary>
+	/// <remarks>
+	/// A directory link pointing at one of its own ancestors would otherwise be descended into
+	/// indefinitely (ktsu-dev/FileDeduplicator#125). Linked files are left out too, which suits a
+	/// deduplicator: a link is not a second copy, so deleting one reclaims nothing and hashing
+	/// through it would report content as duplicated with itself.
+	/// <para>
+	/// The reparse-point attribute alone is not enough, because on Windows it also marks cloud
+	/// placeholders and deduplicated files, which hold real content. Those have no link target.
+	/// Scanning a cloud file that is not yet stored locally makes the sync client download it in
+	/// order to hash it, as opening it in any other program would.
+	/// </para>
+	/// </remarks>
+	/// <param name="attributes">The entry's attributes.</param>
+	/// <param name="linkTarget">Reads the entry's link target; only called for a reparse point.</param>
+	/// <returns><see langword="true"/> when the entry is a link.</returns>
+	internal static bool IsLink(FileAttributes attributes, Func<string?> linkTarget) =>
+		attributes.HasFlag(FileAttributes.ReparsePoint) && linkTarget() is not null;
+
+	private static bool IsLinkEntry(ref FileSystemEntry entry)
+	{
+		// Only a reparse point needs the FileSystemInfo, so an ordinary entry allocates nothing.
+		FileSystemInfo? info = entry.Attributes.HasFlag(FileAttributes.ReparsePoint) ? entry.ToFileSystemInfo() : null;
+		return IsLink(entry.Attributes, () => info?.LinkTarget);
+	}
 
 	/// <summary>
 	/// Version-control metadata directories the walk never descends into.
@@ -183,9 +213,11 @@ internal static class FileScanner
 			(ref entry) => entry.ToFullPath(),
 			WalkOptions)
 		{
-			ShouldIncludePredicate = (ref entry) => !entry.IsDirectory,
+			ShouldIncludePredicate = (ref entry) => !entry.IsDirectory && !IsLinkEntry(ref entry),
 			ShouldRecursePredicate = (ref entry) =>
-				!IsVersionControlDirectoryName(entry.FileName.ToString()) && !IsGitDirectory(entry.ToFullPath()),
+				!IsLinkEntry(ref entry)
+				&& !IsVersionControlDirectoryName(entry.FileName.ToString())
+				&& !IsGitDirectory(entry.ToFullPath()),
 		};
 
 		List<AbsoluteFilePath> files = [];

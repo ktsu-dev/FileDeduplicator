@@ -149,6 +149,60 @@ public sealed class FileScannerAndHasherTests
 	}
 
 	/// <summary>
+	/// A file symlink is not a second copy, so it must not be scanned: deleting it reclaims nothing,
+	/// and hashing through it reports the target as duplicated with itself.
+	/// </summary>
+	[TestMethod]
+	public void ScanLeavesOutAFileSymlink()
+	{
+		// Arrange
+		using TempTree tree = new();
+		AbsoluteFilePath real = tree.Write("real.txt", "content");
+		string link = Path.Combine(tree.Root.WeakString, "link.txt");
+
+		try
+		{
+			_ = File.CreateSymbolicLink(link, real.WeakString);
+		}
+		catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+		{
+			Assert.Inconclusive($"This process cannot create a file symlink, so the link under test cannot be staged: {ex.Message}");
+		}
+
+		// Act
+		IReadOnlyList<AbsoluteFilePath> files = FileScanner.ScanForFiles(tree.Root);
+
+		// Assert
+		Assert.ContainsSingle(files);
+		Assert.Contains(real, files);
+	}
+
+	/// <summary>
+	/// Only reparse points that are links are skipped. On Windows, OneDrive and other cloud-synced
+	/// files and folders, and files on a deduplicated volume, carry the reparse-point attribute
+	/// without being links, and skipping them left whole cloud folders out of the scan with no
+	/// warning (ktsu-dev/FileDeduplicator#153).
+	/// </summary>
+	[TestMethod]
+	public void OnlyAReparsePointWithALinkTargetIsTreatedAsALink()
+	{
+		Assert.IsTrue(FileScanner.IsLink(FileAttributes.ReparsePoint, () => "target"));
+		Assert.IsTrue(FileScanner.IsLink(FileAttributes.ReparsePoint | FileAttributes.Directory, () => "target"));
+		Assert.IsFalse(FileScanner.IsLink(FileAttributes.ReparsePoint, () => null));
+		Assert.IsFalse(FileScanner.IsLink(FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Offline, () => null));
+		Assert.IsFalse(FileScanner.IsLink(FileAttributes.Normal, () => throw new AssertFailedException("A plain entry must not be resolved.")));
+	}
+
+	/// <summary>
+	/// The walk must not drop reparse points by attribute alone, which is what hid cloud-synced
+	/// folders: the attribute filter runs before any predicate, so a skipped folder is never entered
+	/// (ktsu-dev/FileDeduplicator#153). Links are left out by <see cref="FileScanner.IsLink"/>.
+	/// </summary>
+	[TestMethod]
+	public void WalkDoesNotSkipReparsePointsByAttribute() =>
+		Assert.AreEqual((FileAttributes)0, FileScanner.WalkOptions.AttributesToSkip & FileAttributes.ReparsePoint);
+
+	/// <summary>
 	/// A named pipe must not reach the hasher. Opening one for reading blocks until a writer
 	/// appears, so a single pipe anywhere in the tree hung every verb.
 	/// </summary>
