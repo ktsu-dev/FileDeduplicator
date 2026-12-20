@@ -1,6 +1,6 @@
-## v1.3.25 (patch)
+## v1.3.26 (patch)
 
-Changes since v1.3.24:
+Changes since v1.3.25:
 
-- ci: call the shared Update SDKs workflow instead of the inline script (#225) (matt-edmondson)
+- Scan cloud-synced folders instead of skipping every reparse point [patch] (Claude)
 
