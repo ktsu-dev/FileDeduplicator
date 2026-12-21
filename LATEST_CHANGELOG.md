@@ -1,6 +1,6 @@
-## v1.3.26 (patch)
+## v1.3.27-pre.1 (prerelease)
 
-Changes since v1.3.25:
+Changes since v1.3.26:
 
-- Scan cloud-synced folders instead of skipping every reparse point [patch] (Claude)
+- Pin ktsu SDKs to one version (github-actions[bot])
 
