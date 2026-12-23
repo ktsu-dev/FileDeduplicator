@@ -1,6 +1,6 @@
-## v1.3.27-pre.1 (prerelease)
+## v1.3.27-pre.2 (prerelease)
 
-Changes since v1.3.26:
+Changes since v1.3.27-pre.1:
 
-- Pin ktsu SDKs to one version (github-actions[bot])
+- Bump Polyfill from 12.0.0 to 12.1.0 (dependabot[bot])
 
