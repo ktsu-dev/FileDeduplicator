@@ -385,7 +385,7 @@ internal static class Deduplicator
 	/// <param name="file">The path to check.</param>
 	/// <param name="identity">The identity whose device to compare against.</param>
 	/// <returns><see langword="true"/> only when the path's identity was read and its device differs.</returns>
-	private static bool IsOnAnotherFileSystem(AbsoluteFilePath file, FileIdentity identity) =>
+	internal static bool IsOnAnotherFileSystem(AbsoluteFilePath file, FileIdentity identity) =>
 		FileIdentity.TryGet(file.WeakString, out FileIdentity fileIdentity) && fileIdentity.Device != identity.Device;
 
 	/// <summary>

@@ -306,6 +306,101 @@ public sealed class SameFileTests
 		}
 	}
 
+	/// <summary>
+	/// The walk leaves out a folder whose device differs from the root's and names it, whatever
+	/// the folder is, so the boundary is tested on every runner without mounting anything
+	/// (ktsu-dev/FileDeduplicator#227).
+	/// </summary>
+	[TestMethod]
+	public void TheScanLeavesOutAndNamesAFolderOnAnotherDevice()
+	{
+		// Arrange -- "pool" reports another device than everything else
+		using TempTree tree = new();
+		AbsoluteFilePath onDisk = tree.Write("disk1/photo.jpg", "pixels");
+		_ = tree.Write("pool/photo.jpg", "pixels");
+		AbsoluteFilePath nested = tree.Write("disk1/nested/other.jpg", "other pixels");
+		string pool = Path.Combine(tree.Root.WeakString, "pool");
+		ulong? FakeDevice(string directory) =>
+			string.Equals(Path.TrimEndingDirectorySeparator(directory), pool, StringComparison.Ordinal) ? 2UL : 1UL;
+
+		// Act
+		IReadOnlyList<AbsoluteFilePath> files = [];
+		string output = ConsoleCapture.Normalize(ConsoleCapture.Run(
+			_ =>
+			{
+				files = FileScanner.ScanForFiles(tree.Root, FakeDevice);
+				return 0;
+			},
+			string.Empty,
+			out _));
+
+		// Assert
+		CollectionAssert.AreEquivalent(new[] { onDisk, nested }, files.ToArray());
+		Assert.Contains("another file system", output);
+		Assert.Contains("pool", output);
+	}
+
+	/// <summary>
+	/// Without a root device to compare, as on Windows, the walk descends everywhere.
+	/// </summary>
+	[TestMethod]
+	public void WithNoRootDeviceEveryFolderIsScanned()
+	{
+		// Arrange
+		List<string> skipped = [];
+
+		// Act and assert
+		Assert.IsTrue(FileScanner.StaysOnRootFileSystem("/any/where", null, _ => 7UL, skipped));
+		Assert.IsTrue(FileScanner.StaysOnRootFileSystem("/any/where", 7UL, _ => null, skipped));
+		Assert.IsTrue(FileScanner.StaysOnRootFileSystem("/any/where", 7UL, _ => 7UL, skipped));
+		Assert.IsEmpty(skipped);
+	}
+
+	/// <summary>
+	/// The real device lookup gives one device for a folder and its subfolder on Unix, and none on
+	/// Windows, where mounted volumes are reached through reparse points instead.
+	/// </summary>
+	[TestMethod]
+	public void AFolderAndItsSubfolderReportTheSameDevice()
+	{
+		// Arrange
+		using TempTree tree = new();
+		_ = tree.Write("sub/a.txt", "a");
+
+		// Act
+		ulong? root = FileScanner.DeviceOf(tree.Root.WeakString);
+		ulong? sub = FileScanner.DeviceOf(Path.Combine(tree.Root.WeakString, "sub"));
+
+		// Assert
+		if (OperatingSystem.IsWindows())
+		{
+			Assert.IsNull(root);
+		}
+		else
+		{
+			Assert.IsNotNull(root);
+			Assert.AreEqual(root, sub);
+		}
+	}
+
+	/// <summary>
+	/// The delete-time guard compares the copy's device with the keeper's
+	/// (ktsu-dev/FileDeduplicator#227).
+	/// </summary>
+	[TestMethod]
+	public void ACopyIsOnAnotherFileSystemOnlyWhenItsDeviceDiffers()
+	{
+		// Arrange
+		using TempTree tree = new();
+		AbsoluteFilePath file = tree.Write("a.txt", "content");
+		Assert.IsTrue(FileIdentity.TryGet(file.WeakString, out FileIdentity identity));
+
+		// Act and assert
+		Assert.IsFalse(Deduplicator.IsOnAnotherFileSystem(file, identity));
+		Assert.IsTrue(Deduplicator.IsOnAnotherFileSystem(file, identity with { Device = identity.Device + 1 }));
+		Assert.IsFalse(Deduplicator.IsOnAnotherFileSystem(Path.Combine(tree.Root.WeakString, "missing.txt").As<AbsoluteFilePath>(), identity));
+	}
+
 	private static void MountTmpfs(string target)
 	{
 		if (!OperatingSystem.IsLinux())
