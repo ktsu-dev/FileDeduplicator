@@ -272,6 +272,86 @@ public sealed class VersionControlMetadataTests
 	}
 
 	[TestMethod]
+	[DataRow("refs-link", "bare/refs")]
+	[DataRow("repo-link/heads", "bare/refs")]
+	[DataRow("dotgit-link", "proj/.git")]
+	[DataRow("svn-link", "proj/.svn")]
+	[DataRow("hg-link/store", "proj/.hg")]
+	public void EveryVerbRefusesARootThatReachesVersionControlMetadataThroughALink(string root, string linkTarget)
+	{
+		// Arrange -- the reproduction from ktsu-dev/FileDeduplicator#231: the root, or one of its
+		// ancestors, is a link into metadata under a name that is not a metadata name
+		ArgumentNullException.ThrowIfNull(root);
+		ArgumentNullException.ThrowIfNull(linkTarget);
+		using TempTree tree = new();
+		_ = tree.Write("bare/HEAD", "ref: refs/heads/main\n");
+		_ = tree.Write("bare/objects/info/packs", "\n");
+		AbsoluteFilePath[] refs =
+		[
+			tree.Write("bare/refs/heads/main", BranchTip),
+			tree.Write("bare/refs/heads/feature-long", BranchTip),
+			tree.Write("proj/.git/refs/heads/main", BranchTip),
+			tree.Write("proj/.git/refs/heads/feature-long", BranchTip),
+			tree.Write("proj/.svn/a", BranchTip),
+			tree.Write("proj/.svn/longer-b", BranchTip),
+			tree.Write("proj/.hg/store/a", BranchTip),
+			tree.Write("proj/.hg/store/longer-b", BranchTip),
+		];
+		string link = Path.Combine(tree.Root.WeakString, root.Split('/')[0]);
+		try
+		{
+			_ = Directory.CreateSymbolicLink(link, Path.Combine(tree.Root.WeakString, linkTarget.Replace('/', Path.DirectorySeparatorChar)));
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			// Windows without Developer Mode or elevation refuses to create symbolic links.
+			Assert.Inconclusive($"Cannot create a symbolic link here: {ex.Message}");
+		}
+
+		string path = Path.Combine(tree.Root.WeakString, root.Replace('/', Path.DirectorySeparatorChar));
+
+		// Act and assert
+		foreach ((string name, BaseVerb verb, string stdin) in new (string, BaseVerb, string)[]
+		{
+			("Scan", new Scan { PathString = path }, string.Empty),
+			("DryRun", new DryRun { PathString = path }, string.Empty),
+			("Stats", new Stats { PathString = path }, string.Empty),
+			("Deduplicate", new Deduplicate { PathString = path }, "y"),
+		})
+		{
+			string output = ConsoleCapture.Normalize(ConsoleCapture.Run(verb, stdin, out int exitCode));
+			Assert.AreEqual(1, exitCode, $"{name} did not fail. Output was:\n{output}");
+			Assert.Contains("version-control metadata", output, $"{name} did not say why. Output was:\n{output}");
+			foreach (AbsoluteFilePath file in refs)
+			{
+				Assert.IsTrue(TempTree.Exists(file), $"{name} deleted {file}. Output was:\n{output}");
+			}
+		}
+	}
+
+	[TestMethod]
+	public void ARootReachedThroughALinkToAWorkingTreeIsStillScanned()
+	{
+		// Arrange -- resolving the root must not refuse a link to an ordinary folder
+		using TempTree tree = new();
+		_ = tree.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+		_ = tree.Write("proj/.git/objects/info/packs", "\n");
+		_ = tree.Write("proj/src/a.txt", "content");
+		string link = Path.Combine(tree.Root.WeakString, "proj-link");
+		try
+		{
+			_ = Directory.CreateSymbolicLink(link, Path.Combine(tree.Root.WeakString, "proj"));
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			Assert.Inconclusive($"Cannot create a symbolic link here: {ex.Message}");
+		}
+
+		// Act and assert
+		Assert.IsTrue(FileScanner.IsScannableDirectory(link.As<AbsoluteDirectoryPath>()));
+	}
+
+	[TestMethod]
 	public void AWorkingTreeThatContainsGitIsStillScanned()
 	{
 		// Arrange

@@ -166,6 +166,22 @@ internal static class FileScanner
 			return false;
 		}
 
+		// The walk above follows the path as typed. A root that is, or runs through, a symbolic
+		// link or junction into metadata has neither the metadata's name nor its parents, so the
+		// resolved root is checked too, and a root that cannot be resolved is refused rather than
+		// scanned on trust (ktsu-dev/FileDeduplicator#231).
+		if (!RealPath.TryResolve(path.WeakString, out string realRoot))
+		{
+			Console.WriteLine($"Not scanning {path}: it could not be resolved to check whether it leads into version-control metadata");
+			return false;
+		}
+
+		if (FindVersionControlMetadata(realRoot) is string resolvedMetadata)
+		{
+			Console.WriteLine($"Not scanning {path}: it is, or lies inside, the version-control metadata directory {resolvedMetadata}");
+			return false;
+		}
+
 		return true;
 	}
 
