@@ -226,6 +226,106 @@ public sealed class SameFileTests
 		}
 	}
 
+	/// <summary>
+	/// A directory on another file system under the root -- a FUSE pass-through such as bindfs or
+	/// mergerfs, or a loopback network mount -- can show the files of the disk it is layered on
+	/// under another device number, which the same-file check cannot see through. The walk stays on
+	/// the root's file system, names the mount point it skipped, and deletes nothing in it
+	/// (ktsu-dev/FileDeduplicator#227). A tmpfs mount stands in for the other file system.
+	/// </summary>
+	[TestMethod]
+	public void DeduplicateDoesNotDescendIntoAnotherFileSystem()
+	{
+		// Arrange
+		using TempTree tree = new();
+		AbsoluteFilePath onDisk = tree.Write("disk1/photo.jpg", "only copy of the photo");
+		string pool = Path.Combine(tree.Root.WeakString, "pool");
+		_ = Directory.CreateDirectory(pool);
+		MountTmpfs(pool);
+
+		try
+		{
+			string inPool = Path.Combine(pool, "photo.jpg");
+			File.WriteAllText(inPool, "only copy of the photo");
+
+			// Act
+			string output = ConsoleCapture.Normalize(ConsoleCapture.Run(new Deduplicate { PathString = tree.Root.WeakString }, "y"));
+			string stats = ConsoleCapture.Normalize(ConsoleCapture.Run(new Stats { PathString = tree.Root.WeakString }));
+
+			// Assert
+			Assert.IsTrue(TempTree.Exists(onDisk), $"A copy was deleted across a file-system boundary. Output was:\n{output}");
+			Assert.IsTrue(File.Exists(inPool), $"A copy was deleted across a file-system boundary. Output was:\n{output}");
+			Assert.DoesNotContain("Deleted:", output);
+			Assert.Contains("No duplicate files found.", output);
+			Assert.Contains("another file system", output, $"The skipped mount point was not named. Output was:\n{output}");
+			Assert.Contains("pool", output, $"The skipped mount point was not named. Output was:\n{output}");
+			Assert.Contains("another file system", stats, $"Stats did not name the skipped mount point. Output was:\n{stats}");
+		}
+		finally
+		{
+			_ = RunTool("umount", pool);
+		}
+	}
+
+	/// <summary>
+	/// The deletion loop refuses a copy on another file system from the keeper, whatever grouping
+	/// it is handed, because through a pass-through mount it may be the keeper's own file
+	/// (ktsu-dev/FileDeduplicator#227).
+	/// </summary>
+	[TestMethod]
+	public void DeletionSkipsACopyOnAnotherFileSystemFromTheKeeper()
+	{
+		// Arrange -- a group built by hand, bypassing the walk's file-system boundary
+		using TempTree tree = new();
+		AbsoluteFilePath keeper = tree.Write("a.txt", "content");
+		string pool = Path.Combine(tree.Root.WeakString, "pool");
+		_ = Directory.CreateDirectory(pool);
+		MountTmpfs(pool);
+
+		try
+		{
+			string copyPath = Path.Combine(pool, "longer-name.txt");
+			File.WriteAllText(copyPath, "content");
+			AbsoluteFilePath copy = copyPath.As<AbsoluteFilePath>();
+			string hash = FileHasher.HashFiles([keeper])[keeper];
+			DuplicateGroup group = new(hash, [keeper, copy], "content".Length);
+
+			// Act
+			DeduplicationResult result = Deduplicator.DeleteDuplicates([group], tree.Root);
+
+			// Assert
+			Assert.AreEqual(0, result.DeletedCount);
+			Assert.IsTrue(TempTree.Exists(keeper));
+			Assert.IsTrue(File.Exists(copyPath), "A copy on another file system from the keeper was deleted.");
+			Assert.ContainsSingle(result.SkippedFiles);
+			Assert.Contains("different file system", result.SkippedFiles[0].Reason);
+		}
+		finally
+		{
+			_ = RunTool("umount", pool);
+		}
+	}
+
+	private static void MountTmpfs(string target)
+	{
+		if (!OperatingSystem.IsLinux())
+		{
+			Assert.Inconclusive("tmpfs mounts are a Linux feature.");
+		}
+
+		using Process mount = Process.Start(new ProcessStartInfo("mount", ["-t", "tmpfs", "-o", "size=1m", "tmpfs", target])
+		{
+			RedirectStandardError = true,
+			RedirectStandardOutput = true,
+		})!;
+		mount.WaitForExit();
+
+		if (mount.ExitCode != 0)
+		{
+			Assert.Inconclusive($"Could not mount a tmpfs at {target} (mount needs root): {mount.StandardError.ReadToEnd()}");
+		}
+	}
+
 	private static AbsoluteFilePath MakeHardLink(TempTree tree, AbsoluteFilePath target, string relativePath)
 	{
 		string link = Path.Combine(tree.Root.WeakString, relativePath.Replace('/', Path.DirectorySeparatorChar));

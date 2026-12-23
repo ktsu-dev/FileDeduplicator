@@ -258,6 +258,17 @@ internal static class Deduplicator
 					continue;
 				}
 
+				// IsSameFile compares device and inode, and a FUSE pass-through or a loopback network
+				// mount shows the keeper's own file under another device, so a copy on a different
+				// file system from the keeper may be the keeper itself. The scan stays on one file
+				// system; this guards against whatever the grouping was handed
+				// (ktsu-dev/FileDeduplicator#227).
+				if (keeperIdentified && IsOnAnotherFileSystem(file, keeperIdentity))
+				{
+					Skip(file, $"is on a different file system from the copy being kept ({keeper}), so it may be the same file shown through another mount", skipped);
+					continue;
+				}
+
 				// The path was recorded at scan time, when no directory along it under the root was a
 				// link (the scan does not follow them). A directory replaced by a link since then --
 				// during the confirmation prompt, which can stay open indefinitely -- would send the
@@ -367,6 +378,15 @@ internal static class Deduplicator
 	/// <returns><see langword="true"/> only when the path's identity was read and matches.</returns>
 	private static bool IsSameFile(AbsoluteFilePath file, FileIdentity identity) =>
 		FileIdentity.TryGet(file.WeakString, out FileIdentity fileIdentity) && fileIdentity == identity;
+
+	/// <summary>
+	/// Reports whether a path leads to a file on another device than the given identity's.
+	/// </summary>
+	/// <param name="file">The path to check.</param>
+	/// <param name="identity">The identity whose device to compare against.</param>
+	/// <returns><see langword="true"/> only when the path's identity was read and its device differs.</returns>
+	private static bool IsOnAnotherFileSystem(AbsoluteFilePath file, FileIdentity identity) =>
+		FileIdentity.TryGet(file.WeakString, out FileIdentity fileIdentity) && fileIdentity.Device != identity.Device;
 
 	/// <summary>
 	/// Preserves every copy in a group, because the copy that would have been kept no longer
