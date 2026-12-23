@@ -352,6 +352,35 @@ public sealed class VersionControlMetadataTests
 	}
 
 	[TestMethod]
+	public void ARootThatCannotBeResolvedIsRefused()
+	{
+		// Arrange -- fail closed: a root whose links cannot be followed might lead into metadata
+		// (ktsu-dev/FileDeduplicator#231)
+		using TempTree tree = new();
+		_ = tree.Write("a.txt", "content");
+		static bool Unresolvable(string path, out string realPath)
+		{
+			realPath = string.Empty;
+			return false;
+		}
+
+		// Act
+		bool scannable = true;
+		string output = ConsoleCapture.Normalize(ConsoleCapture.Run(
+			_ =>
+			{
+				scannable = FileScanner.IsScannableDirectory(tree.Root, Unresolvable);
+				return 0;
+			},
+			string.Empty,
+			out _));
+
+		// Assert
+		Assert.IsFalse(scannable);
+		Assert.Contains("could not be resolved", output);
+	}
+
+	[TestMethod]
 	public void AWorkingTreeThatContainsGitIsStillScanned()
 	{
 		// Arrange

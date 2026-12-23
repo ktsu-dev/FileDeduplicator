@@ -143,7 +143,18 @@ internal static class FileScanner
 	/// </summary>
 	/// <param name="path">The root to check.</param>
 	/// <returns><see langword="false"/> when the root is missing or is not a directory.</returns>
-	internal static bool IsScannableDirectory(AbsoluteDirectoryPath path)
+	internal static bool IsScannableDirectory(AbsoluteDirectoryPath path) =>
+		IsScannableDirectory(path, RealPath.TryResolve);
+
+	/// <summary>
+	/// Checks that <paramref name="path"/> is a directory that can be scanned, resolving its links
+	/// through <paramref name="resolve"/>. Tests pass a resolver that fails, which a real directory
+	/// rarely does.
+	/// </summary>
+	/// <param name="path">The root to check.</param>
+	/// <param name="resolve">Resolves a path, following every link along it.</param>
+	/// <returns><see langword="false"/> when the root is missing, is not a directory, or leads into metadata.</returns>
+	internal static bool IsScannableDirectory(AbsoluteDirectoryPath path, PathResolver resolve)
 	{
 		// path.Exists is also true for a file, which Directory.EnumerateFiles then rejects with an
 		// unhandled DirectoryNotFoundException. A path tab-completed one level too far is an easy
@@ -170,7 +181,7 @@ internal static class FileScanner
 		// link or junction into metadata has neither the metadata's name nor its parents, so the
 		// resolved root is checked too, and a root that cannot be resolved is refused rather than
 		// scanned on trust (ktsu-dev/FileDeduplicator#231).
-		if (!RealPath.TryResolve(path.WeakString, out string realRoot))
+		if (!resolve(path.WeakString, out string realRoot))
 		{
 			Console.WriteLine($"Not scanning {path}: it could not be resolved to check whether it leads into version-control metadata");
 			return false;
@@ -263,3 +274,11 @@ internal static class FileScanner
 		return files;
 	}
 }
+
+/// <summary>
+/// Resolves a path, following every link along it, as <see cref="RealPath.TryResolve"/> does.
+/// </summary>
+/// <param name="path">An absolute path.</param>
+/// <param name="realPath">The path with no links left in it, when it could be resolved.</param>
+/// <returns><see langword="false"/> when the path could not be resolved.</returns>
+internal delegate bool PathResolver(string path, out string realPath);
