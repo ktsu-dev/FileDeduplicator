@@ -25,7 +25,7 @@ internal static class FileScanner
 	/// marks OneDrive and other cloud-synced files and folders and files on a deduplicated volume,
 	/// none of which is a link, and an attribute skip runs before any predicate, so a whole cloud
 	/// folder was left out of the scan with no warning (ktsu-dev/FileDeduplicator#153). Links are
-	/// left out by <see cref="IsLink"/> in <see cref="ScanForFiles"/> instead.
+	/// left out by <see cref="IsLink"/> in <see cref="ScanForFiles(AbsoluteDirectoryPath)"/> instead.
 	/// </para>
 	/// <para>
 	/// <see cref="FileAttributes.Hidden"/> and <see cref="FileAttributes.System"/> are deliberately
@@ -33,7 +33,7 @@ internal static class FileScanner
 	/// before this change, and a duplicate among them is still a duplicate.
 	/// </para>
 	/// <para>
-	/// No attribute marks a named pipe, socket or device node, so <see cref="ScanForFiles"/> filters
+	/// No attribute marks a named pipe, socket or device node, so <see cref="ScanForFiles(AbsoluteDirectoryPath)"/> filters
 	/// those out itself through <see cref="FileType.IsRegularFile"/>.
 	/// </para>
 	/// </remarks>
@@ -228,12 +228,26 @@ internal static class FileScanner
 		return null;
 	}
 
-	internal static IReadOnlyList<AbsoluteFilePath> ScanForFiles(AbsoluteDirectoryPath path)
+	internal static IReadOnlyList<AbsoluteFilePath> ScanForFiles(AbsoluteDirectoryPath path) =>
+		ScanForFiles(path, DeviceOf);
+
+	/// <summary>
+	/// Discovers the files under <paramref name="path"/>, reading each directory's device through
+	/// <paramref name="deviceOf"/>. Tests pass a lookup that places a folder on another device,
+	/// since mounting a real file system needs root.
+	/// </summary>
+	/// <param name="path">The root to scan.</param>
+	/// <param name="deviceOf">Gets the device a directory is on, or <see langword="null"/> when there is none to compare.</param>
+	/// <returns>The regular files found, outside links, metadata and other file systems.</returns>
+	internal static IReadOnlyList<AbsoluteFilePath> ScanForFiles(AbsoluteDirectoryPath path, Func<string, ulong?> deviceOf)
 	{
 		if (!IsScannableDirectory(path))
 		{
 			return [];
 		}
+
+		ulong? rootDevice = deviceOf(path.WeakString);
+		List<string> otherFileSystems = [];
 
 		FileSystemEnumerable<string> walk = new(
 			path.WeakString,
@@ -244,7 +258,8 @@ internal static class FileScanner
 			ShouldRecursePredicate = (ref entry) =>
 				!IsLinkEntry(ref entry)
 				&& !IsVersionControlDirectoryName(entry.FileName.ToString())
-				&& !IsGitDirectory(entry.ToFullPath()),
+				&& !IsGitDirectory(entry.ToFullPath())
+				&& StaysOnRootFileSystem(entry.ToFullPath(), rootDevice, deviceOf, otherFileSystems),
 		};
 
 		List<AbsoluteFilePath> files = [];
@@ -271,8 +286,53 @@ internal static class FileScanner
 			}
 		}
 
+		foreach (string mountPoint in otherFileSystems)
+		{
+			Console.WriteLine($"  Skipped {mountPoint}: it is a mount point on another file system, which may show files already scanned under another path");
+		}
+
 		return files;
 	}
+
+	/// <summary>
+	/// Reports whether the walk may descend into <paramref name="directory"/> without leaving the
+	/// root's file system, recording it when it may not.
+	/// </summary>
+	/// <remarks>
+	/// A FUSE pass-through (bindfs, mergerfs, Unraid's <c>/mnt/user</c>) or an NFS or SMB loopback
+	/// mount shows the same files as the disk it is layered on, under another device number. The
+	/// same-file check compares device and inode, so it cannot tell the two paths are one file, and
+	/// deleting either path deleted the only copy (ktsu-dev/FileDeduplicator#227). Like
+	/// <c>find -xdev</c> and <c>du -x</c>, the walk stays on the root's file system.
+	/// </remarks>
+	/// <param name="directory">The directory the walk is about to descend into.</param>
+	/// <param name="rootDevice">The root's device, or <see langword="null"/> when there is no device to compare.</param>
+	/// <param name="deviceOf">Gets the device a directory is on.</param>
+	/// <param name="otherFileSystems">Collects each directory left out because it is on another file system.</param>
+	/// <returns><see langword="false"/> when the directory is on another device than the root.</returns>
+	internal static bool StaysOnRootFileSystem(string directory, ulong? rootDevice, Func<string, ulong?> deviceOf, List<string> otherFileSystems)
+	{
+		if (rootDevice is null || deviceOf(directory) is not ulong device || device == rootDevice)
+		{
+			return true;
+		}
+
+		otherFileSystems.Add(directory);
+		return false;
+	}
+
+	/// <summary>
+	/// Gets the device a directory is on.
+	/// </summary>
+	/// <remarks>
+	/// Only on Unix, where a mount point is an ordinary directory. On Windows a mounted volume is
+	/// reached through a reparse point, which the walk already does not follow, and
+	/// <see cref="FileIdentity"/> cannot open a directory there.
+	/// </remarks>
+	/// <param name="directory">The directory to inspect.</param>
+	/// <returns>The device, or <see langword="null"/> on Windows or when it cannot be read.</returns>
+	internal static ulong? DeviceOf(string directory) =>
+		!OperatingSystem.IsWindows() && FileIdentity.TryGet(directory, out FileIdentity identity) ? identity.Device : null;
 }
 
 /// <summary>
