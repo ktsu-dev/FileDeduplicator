@@ -121,6 +121,82 @@ internal static class FileScanner
 		VersionControlDirectories.Contains(name) || CaseSensitiveVersionControlDirectories.Contains(name);
 
 	/// <summary>
+	/// Trash and Recycle Bin directories the walk never descends into, matched on the directory's own
+	/// name, ignoring case.
+	/// </summary>
+	/// <remarks>
+	/// A file in the Trash is one the user has already thrown away, and emptying the Trash deletes it
+	/// for good. The keeper rule often picks a trashed copy -- <c>.</c> sorts before every letter, so a
+	/// copy under <c>.Trash</c> wins a tie on name length, and a Recycle Bin name such as
+	/// <c>$RX7Q2.jpg</c> is usually the shortest outright -- which left the only surviving copy in the
+	/// Trash (ktsu-dev/FileDeduplicator#210). Skipping these folders keeps both their copies and the
+	/// copies outside them out of every group.
+	/// <para>
+	/// <c>$RECYCLE.BIN</c> is Windows' Recycle Bin, <c>.Trashes</c> is macOS's per-volume trash and
+	/// <c>.Trash</c> its per-user one, which is also the freedesktop.org administrator-created
+	/// top-directory trash. The freedesktop.org per-user top-directory trash,
+	/// <c>.Trash-&lt;uid&gt;</c>, and Windows XP's <c>RECYCLER</c>, are matched by
+	/// <see cref="IsTrashDirectoryName"/>, and the home trash, <c>.local/share/Trash</c>, by
+	/// <see cref="IsTrashDirectory"/>.
+	/// </para>
+	/// </remarks>
+	private static readonly HashSet<string> TrashDirectories = new(StringComparer.OrdinalIgnoreCase)
+	{
+		"$RECYCLE.BIN",
+		".Trashes",
+		".Trash",
+	};
+
+	/// <summary>
+	/// The prefix of a freedesktop.org per-user top-directory trash, which ends in the user's numeric id.
+	/// </summary>
+	private const string TrashUidPrefix = ".Trash-";
+
+	/// <summary>
+	/// Windows XP's Recycle Bin, which Windows only ever writes in capitals. Matched in that case
+	/// alone, like <see cref="CaseSensitiveVersionControlDirectories"/>, because a user's own
+	/// <c>recycler</c> folder is an ordinary name.
+	/// </summary>
+	private const string LegacyRecycleBin = "RECYCLER";
+
+	/// <summary>
+	/// Whether a directory with the name <paramref name="name"/> is a Trash or Recycle Bin by name.
+	/// </summary>
+	/// <param name="name">The directory's own name, not its path.</param>
+	/// <returns><see langword="true"/> when the directory is skipped as a trash folder by name.</returns>
+	internal static bool IsTrashDirectoryName(string name) =>
+		TrashDirectories.Contains(name)
+		|| name == LegacyRecycleBin
+		|| (name.Length > TrashUidPrefix.Length
+			&& name.StartsWith(TrashUidPrefix, StringComparison.OrdinalIgnoreCase)
+			&& name.AsSpan(TrashUidPrefix.Length).IndexOfAnyExceptInRange('0', '9') < 0);
+
+	/// <summary>
+	/// Whether <paramref name="directory"/> is a Trash or Recycle Bin: one named in
+	/// <see cref="TrashDirectories"/>, a <c>.Trash-&lt;uid&gt;</c>, <c>RECYCLER</c>, or the
+	/// freedesktop.org home trash, a <c>Trash</c> folder in <c>.local/share</c>.
+	/// </summary>
+	/// <remarks>
+	/// The home trash is matched by its place rather than its name alone, because <c>Trash</c> on its
+	/// own is an ordinary name for a user's folder.
+	/// </remarks>
+	/// <param name="directory">The full path of the directory.</param>
+	/// <returns><see langword="true"/> when the directory is skipped as a trash folder.</returns>
+	internal static bool IsTrashDirectory(string directory)
+	{
+		DirectoryInfo info = new(Path.TrimEndingDirectorySeparator(directory));
+		if (IsTrashDirectoryName(info.Name))
+		{
+			return true;
+		}
+
+		DirectoryInfo? share = info.Parent;
+		return info.Name == "Trash"
+			&& share is not null && share.Name == "share"
+			&& share.Parent is not null && share.Parent.Name == ".local";
+	}
+
+	/// <summary>
 	/// Whether <paramref name="directory"/> is a git directory by structure: a <c>HEAD</c> file next
 	/// to <c>objects</c> and <c>refs</c> directories, the same test git uses to recognise a gitdir.
 	/// </summary>
@@ -259,6 +335,7 @@ internal static class FileScanner
 				!IsLinkEntry(ref entry)
 				&& !IsVersionControlDirectoryName(entry.FileName.ToString())
 				&& !IsGitDirectory(entry.ToFullPath())
+				&& !IsTrashDirectory(entry.ToFullPath())
 				&& StaysOnRootFileSystem(entry.ToFullPath(), rootDevice, deviceOf, otherFileSystems),
 		};
 
