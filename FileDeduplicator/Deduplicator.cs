@@ -186,10 +186,11 @@ internal static class Deduplicator
 			AbsoluteFilePath keeper = SelectFileToKeep(group.Files);
 
 			// The keeper is re-hashed, identified and snapshotted through its recorded path. If a
-			// directory on that path now leads outside the root, all of those read an identical file
-			// out there, every check passes, and the scanned folder is left with no copy of the
-			// content at all, so the whole group is left alone.
-			if (!LeadsInsideRoot(keeper, realRoot, out string? keeperOutsideReason))
+			// directory on that path now leads outside the root, or the keeper itself has been
+			// replaced by a link, all of those read the file the link names, every check passes, and
+			// the scanned folder is left with no copy of the content at all, so the whole group is
+			// left alone.
+			if (!KeeperStillInsideRoot(keeper, realRoot, out string? keeperOutsideReason))
 			{
 				SkipWholeGroup(group, keeper, keeperOutsideReason, skipped);
 				continue;
@@ -229,7 +230,7 @@ internal static class Deduplicator
 					break;
 				}
 
-				if (!LeadsInsideRoot(keeper, realRoot, out string? keeperMovedReason))
+				if (!KeeperStillInsideRoot(keeper, realRoot, out string? keeperMovedReason))
 				{
 					foreach (AbsoluteFilePath remaining in others.Skip(i))
 					{
@@ -290,6 +291,61 @@ internal static class Deduplicator
 		}
 
 		return new DeduplicationResult(deletedCount, bytesReclaimed, errors, skipped);
+	}
+
+	/// <summary>
+	/// Reports whether the copy being kept is still a real file inside the scanned root.
+	/// </summary>
+	/// <remarks>
+	/// <see cref="LeadsInsideRoot"/> resolves only the keeper's directory. A keeper that has itself
+	/// been replaced by a symbolic link still sits in that directory, while every read of it goes
+	/// to the file the link names, which may lie outside the root or be another copy that is about
+	/// to be deleted. Either way the scanned folder would be left without a real copy
+	/// (ktsu-dev/FileDeduplicator#232).
+	/// </remarks>
+	/// <param name="keeper">The kept copy's recorded path.</param>
+	/// <param name="realRoot">The scanned root with every link resolved, or <see langword="null"/> if it could not be.</param>
+	/// <param name="reason">When the answer is no, why -- phrased to follow the file's name.</param>
+	/// <returns><see langword="true"/> if the keeper is not a link and its directory resolves inside the root.</returns>
+	private static bool KeeperStillInsideRoot(AbsoluteFilePath keeper, string? realRoot, out string? reason)
+	{
+		if (IsLinkNow(keeper.WeakString, out string? linkTarget))
+		{
+			reason = $"has been replaced by a link to {linkTarget}";
+			return false;
+		}
+
+		return LeadsInsideRoot(keeper, realRoot, out reason);
+	}
+
+	/// <summary>
+	/// Reports whether a path is now a symbolic link or junction, without following it.
+	/// </summary>
+	/// <param name="path">The path to inspect.</param>
+	/// <param name="linkTarget">The link's target, when it is one.</param>
+	/// <returns>
+	/// <see langword="true"/> for a link. A cloud placeholder file, which is a reparse point with no
+	/// link target, is not one; see <see cref="FileScanner.IsLink"/>.
+	/// </returns>
+	private static bool IsLinkNow(string path, out string? linkTarget)
+	{
+		linkTarget = null;
+
+		try
+		{
+			FileInfo info = new(path);
+			if (FileScanner.IsLink(info.Attributes, () => info.LinkTarget))
+			{
+				linkTarget = info.LinkTarget;
+				return true;
+			}
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			// A keeper that cannot be inspected is caught by the re-hash and snapshot checks.
+		}
+
+		return false;
 	}
 
 	/// <summary>
