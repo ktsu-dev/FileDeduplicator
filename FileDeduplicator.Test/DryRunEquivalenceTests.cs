@@ -15,7 +15,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 /// a lie, and the thing it lied about is irreversible deletion.
 ///
 /// The two verbs share <see cref="Deduplicator.GroupByHash"/>,
-/// <see cref="Deduplicator.FindDuplicates"/> and <see cref="Deduplicator.SelectFileToKeep"/>, so
+/// <see cref="Deduplicator.FindDuplicates(Dictionary{string, List{AbsoluteFilePath}}, LinkIndex)"/> and <see cref="Deduplicator.SelectFileToKeep(DuplicateGroup)"/>, so
 /// today they agree by construction. That is worth pinning rather than assuming: it holds only
 /// while both keep calling the same three methods and while SelectFileToKeep stays deterministic,
 /// and neither is enforced by anything but this test.
@@ -33,7 +33,7 @@ public sealed class DryRunEquivalenceTests
 
 		foreach (DuplicateGroup group in duplicates.Where(Deduplicator.IsDeletable))
 		{
-			AbsoluteFilePath keeper = Deduplicator.SelectFileToKeep(group.Files);
+			AbsoluteFilePath keeper = Deduplicator.SelectFileToKeep(group);
 			foreach (AbsoluteFilePath file in group.Files.Where(f => f != keeper))
 			{
 				_ = predicted.Add(file);

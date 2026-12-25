@@ -114,7 +114,7 @@ internal sealed class Stats : BaseVerb<Stats>
 		Dictionary<string, int> extensionCounts = [];
 		foreach (DuplicateGroup group in duplicates)
 		{
-			AbsoluteFilePath keeper = Deduplicator.SelectFileToKeep(group.Files);
+			AbsoluteFilePath keeper = Deduplicator.SelectFileToKeep(group);
 			IEnumerable<string> extensions = group.Files
 				.Where(f => f != keeper)
 				// Camera and phone folders mix .JPG and .jpg, which are one kind of file.

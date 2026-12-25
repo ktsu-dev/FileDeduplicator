@@ -66,11 +66,17 @@ internal static class FileScanner
 	internal static bool IsLink(FileAttributes attributes, Func<string?> linkTarget) =>
 		attributes.HasFlag(FileAttributes.ReparsePoint) && linkTarget() is not null;
 
-	private static bool IsLinkEntry(ref FileSystemEntry entry)
+	private static bool IsLinkEntry(ref FileSystemEntry entry, ICollection<string>? links = null)
 	{
 		// Only a reparse point needs the FileSystemInfo, so an ordinary entry allocates nothing.
 		FileSystemInfo? info = entry.Attributes.HasFlag(FileAttributes.ReparsePoint) ? entry.ToFileSystemInfo() : null;
-		return IsLink(entry.Attributes, () => info?.LinkTarget);
+		if (!IsLink(entry.Attributes, () => info?.LinkTarget))
+		{
+			return false;
+		}
+
+		links?.Add(entry.ToFullPath());
+		return true;
 	}
 
 	/// <summary>
@@ -232,14 +238,28 @@ internal static class FileScanner
 		ScanForFiles(path, DeviceOf);
 
 	/// <summary>
+	/// Discovers the files under <paramref name="path"/>, and records every link the walk passes over.
+	/// </summary>
+	/// <param name="path">The root to scan.</param>
+	/// <param name="links">
+	/// Collects the full path of each link, file or directory, found under the root. The walk still
+	/// neither scans nor follows them; <see cref="LinkIndex"/> uses them to keep the copy a link
+	/// depends on (ktsu-dev/FileDeduplicator#200).
+	/// </param>
+	/// <returns>The regular files found, outside links, metadata and other file systems.</returns>
+	internal static IReadOnlyList<AbsoluteFilePath> ScanForFiles(AbsoluteDirectoryPath path, ICollection<string> links) =>
+		ScanForFiles(path, DeviceOf, links);
+
+	/// <summary>
 	/// Discovers the files under <paramref name="path"/>, reading each directory's device through
 	/// <paramref name="deviceOf"/>. Tests pass a lookup that places a folder on another device,
 	/// since mounting a real file system needs root.
 	/// </summary>
 	/// <param name="path">The root to scan.</param>
 	/// <param name="deviceOf">Gets the device a directory is on, or <see langword="null"/> when there is none to compare.</param>
+	/// <param name="links">Collects the full path of each link found under the root, when given.</param>
 	/// <returns>The regular files found, outside links, metadata and other file systems.</returns>
-	internal static IReadOnlyList<AbsoluteFilePath> ScanForFiles(AbsoluteDirectoryPath path, Func<string, ulong?> deviceOf)
+	internal static IReadOnlyList<AbsoluteFilePath> ScanForFiles(AbsoluteDirectoryPath path, Func<string, ulong?> deviceOf, ICollection<string>? links = null)
 	{
 		if (!IsScannableDirectory(path))
 		{
@@ -254,9 +274,11 @@ internal static class FileScanner
 			(ref entry) => entry.ToFullPath(),
 			WalkOptions)
 		{
-			ShouldIncludePredicate = (ref entry) => !entry.IsDirectory && !IsLinkEntry(ref entry),
+			// Each entry reaches exactly one of these -- a file the include predicate, a directory the
+			// recurse predicate -- so each link is recorded once.
+			ShouldIncludePredicate = (ref entry) => !entry.IsDirectory && !IsLinkEntry(ref entry, links),
 			ShouldRecursePredicate = (ref entry) =>
-				!IsLinkEntry(ref entry)
+				!IsLinkEntry(ref entry, links)
 				&& !IsVersionControlDirectoryName(entry.FileName.ToString())
 				&& !IsGitDirectory(entry.ToFullPath())
 				&& StaysOnRootFileSystem(entry.ToFullPath(), rootDevice, deviceOf, otherFileSystems),
