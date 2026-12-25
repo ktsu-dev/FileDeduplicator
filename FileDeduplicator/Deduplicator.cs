@@ -37,13 +37,23 @@ internal static class Deduplicator
 	/// allowed to abort the run, and a group it leaves with a single copy is no longer a group.
 	/// <para>
 	/// Paths that lead to one file (see <see cref="FileIdentity"/>) are collapsed to the one
-	/// <see cref="SelectFileToKeep"/> would prefer. They are one copy, not several, so a file the
+	/// <see cref="SelectFileToKeep(DuplicateGroup)"/> would prefer. They are one copy, not several, so a file the
 	/// scan reached through a bind mount or a hardlink is not a duplicate of itself.
 	/// </para>
 	/// </remarks>
 	/// <param name="hashGroups">The files that hashed, grouped by hash.</param>
 	/// <returns>Every group that still has at least two copies.</returns>
-	internal static IReadOnlyList<DuplicateGroup> FindDuplicates(Dictionary<string, List<AbsoluteFilePath>> hashGroups)
+	internal static IReadOnlyList<DuplicateGroup> FindDuplicates(Dictionary<string, List<AbsoluteFilePath>> hashGroups) =>
+		FindDuplicates(hashGroups, LinkIndex.Empty);
+
+	/// <summary>
+	/// Builds the duplicate groups from the hash groups, recording in each which copies a link
+	/// under the root leads to.
+	/// </summary>
+	/// <param name="hashGroups">The files that hashed, grouped by hash.</param>
+	/// <param name="links">The links the scan passed over.</param>
+	/// <returns>Every group that still has at least two copies.</returns>
+	internal static IReadOnlyList<DuplicateGroup> FindDuplicates(Dictionary<string, List<AbsoluteFilePath>> hashGroups, LinkIndex links)
 	{
 		List<DuplicateGroup> duplicates = [];
 
@@ -58,7 +68,17 @@ internal static class Deduplicator
 
 			if (present.Length > 1)
 			{
-				duplicates.Add(new DuplicateGroup(kvp.Key, [.. present.Select(copy => copy.File)], present[0].Size));
+				Dictionary<AbsoluteFilePath, IReadOnlyList<string>> linkedFrom = [];
+				foreach ((AbsoluteFilePath file, _) in present)
+				{
+					IReadOnlyList<string> linksToFile = links.LinksTo(file);
+					if (linksToFile.Count > 0)
+					{
+						linkedFrom[file] = linksToFile;
+					}
+				}
+
+				duplicates.Add(new DuplicateGroup(kvp.Key, [.. present.Select(copy => copy.File)], present[0].Size, linkedFrom));
 			}
 		}
 
@@ -66,7 +86,7 @@ internal static class Deduplicator
 	}
 
 	/// <summary>
-	/// Keeps one path per file, preferring the path <see cref="SelectFileToKeep"/> would keep.
+	/// Keeps one path per file, preferring the path <see cref="SelectFileToKeep(DuplicateGroup)"/> would keep.
 	/// </summary>
 	/// <param name="paths">The paths in one hash group.</param>
 	/// <returns>The paths, with every further path to an already-listed file left out.</returns>
@@ -120,6 +140,21 @@ internal static class Deduplicator
 	internal static AbsoluteFilePath SelectFileToKeep(List<AbsoluteFilePath> duplicates) =>
 		OrderByPreference(duplicates).First();
 
+	/// <summary>
+	/// Chooses the copy a group keeps: the one a link under the root leads to, when exactly one
+	/// does, and otherwise the one <see cref="SelectFileToKeep(List{AbsoluteFilePath})"/> prefers.
+	/// </summary>
+	/// <remarks>
+	/// Deleting the copy a link names leaves the link pointing at nothing, so that copy wins over a
+	/// shorter name (ktsu-dev/FileDeduplicator#200). A group with links into several of its copies
+	/// is never deleted from (see <see cref="WhyNotDeletable"/>), so the choice there only decides
+	/// which copy the listing names first.
+	/// </remarks>
+	/// <param name="group">The group to choose from.</param>
+	/// <returns>The copy to keep.</returns>
+	internal static AbsoluteFilePath SelectFileToKeep(DuplicateGroup group) =>
+		group.LinkedFrom.Count == 1 ? group.LinkedFrom.Keys.First() : SelectFileToKeep(group.Files);
+
 	private static IOrderedEnumerable<AbsoluteFilePath> OrderByPreference(IEnumerable<AbsoluteFilePath> files) =>
 		files.OrderBy(f => f.FileName.WeakString.Length).ThenBy(f => f.WeakString, StringComparer.Ordinal);
 
@@ -133,7 +168,22 @@ internal static class Deduplicator
 	/// </remarks>
 	/// <param name="group">The group to check.</param>
 	/// <returns><see langword="true"/> unless the group's files are empty.</returns>
-	internal static bool IsDeletable(DuplicateGroup group) => group.FileSize > 0;
+	internal static bool IsDeletable(DuplicateGroup group) => WhyNotDeletable(group) is null;
+
+	/// <summary>
+	/// Says why deduplication leaves every copy in a group alone, or nothing when it may delete.
+	/// </summary>
+	/// <remarks>
+	/// Besides empty files (see <see cref="IsDeletable"/>), a group with links under the root into
+	/// more than one of its copies is left alone: whichever copy were kept, deleting the others
+	/// would break a link (ktsu-dev/FileDeduplicator#200).
+	/// </remarks>
+	/// <param name="group">The group to check.</param>
+	/// <returns>The reason, phrased as a heading for the group's KEEP lines, or <see langword="null"/>.</returns>
+	internal static string? WhyNotDeletable(DuplicateGroup group) =>
+		group.FileSize <= 0 ? "Empty files are never deleted"
+		: group.LinkedFrom.Count > 1 ? "Links lead to more than one copy, so none is deleted"
+		: null;
 
 	/// <summary>
 	/// Resolves the scanned root with every link followed, for <see cref="DeleteDuplicates(IReadOnlyList{DuplicateGroup}, string?, Action{AbsoluteFilePath}?)"/>.
@@ -150,7 +200,7 @@ internal static class Deduplicator
 		RealPath.TryResolve(root.WeakString, out string resolvedRoot) ? resolvedRoot : null;
 
 	/// <summary>
-	/// Deletes every copy in each deletable group except the one <see cref="SelectFileToKeep"/> keeps,
+	/// Deletes every copy in each deletable group except the one <see cref="SelectFileToKeep(DuplicateGroup)"/> keeps,
 	/// resolving <paramref name="root"/> now.
 	/// </summary>
 	/// <param name="duplicateGroups">The groups to deduplicate.</param>
@@ -161,7 +211,7 @@ internal static class Deduplicator
 		DeleteDuplicates(duplicateGroups, ResolveRoot(root), afterDelete);
 
 	/// <summary>
-	/// Deletes every copy in each deletable group except the one <see cref="SelectFileToKeep"/> keeps.
+	/// Deletes every copy in each deletable group except the one <see cref="SelectFileToKeep(DuplicateGroup)"/> keeps.
 	/// </summary>
 	/// <param name="duplicateGroups">The groups to deduplicate.</param>
 	/// <param name="realRoot">
@@ -183,7 +233,7 @@ internal static class Deduplicator
 
 		foreach (DuplicateGroup group in duplicateGroups.Where(IsDeletable))
 		{
-			AbsoluteFilePath keeper = SelectFileToKeep(group.Files);
+			AbsoluteFilePath keeper = SelectFileToKeep(group);
 
 			// The keeper is re-hashed, identified and snapshotted through its recorded path. If a
 			// directory on that path now leads outside the root, or the keeper itself has been
@@ -560,11 +610,17 @@ internal sealed class KeeperSnapshot
 	}
 }
 
-internal sealed class DuplicateGroup(string hash, List<AbsoluteFilePath> files, long fileSize)
+internal sealed class DuplicateGroup(string hash, List<AbsoluteFilePath> files, long fileSize, IReadOnlyDictionary<AbsoluteFilePath, IReadOnlyList<string>>? linkedFrom = null)
 {
 	internal string Hash { get; } = hash;
 	internal List<AbsoluteFilePath> Files { get; } = files;
 	internal long FileSize { get; } = fileSize;
+
+	/// <summary>
+	/// Gets, for each copy that a link under the scanned root leads to (directly, or through a
+	/// directory it lies inside), the links that do.
+	/// </summary>
+	internal IReadOnlyDictionary<AbsoluteFilePath, IReadOnlyList<string>> LinkedFrom { get; } = linkedFrom ?? new Dictionary<AbsoluteFilePath, IReadOnlyList<string>>();
 }
 
 internal sealed class DeduplicationResult(int deletedCount, long bytesReclaimed, List<string> errors, List<SkippedFile> skippedFiles)

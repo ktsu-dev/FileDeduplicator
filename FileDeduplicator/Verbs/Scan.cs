@@ -40,7 +40,7 @@ internal sealed class Scan : BaseVerb<Scan>
 
 		foreach (DuplicateGroup group in duplicates)
 		{
-			AbsoluteFilePath keeper = Deduplicator.SelectFileToKeep(group.Files);
+			AbsoluteFilePath keeper = Deduplicator.SelectFileToKeep(group);
 			bool deletable = Deduplicator.IsDeletable(group);
 			anyDeletable |= deletable;
 			long wastedBytes = group.FileSize * (group.Files.Count - 1);
