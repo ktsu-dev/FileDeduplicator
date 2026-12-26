@@ -1,10 +1,6 @@
-## v1.3.27 (patch)
+## v1.3.28 (patch)
 
-Changes since v1.3.26:
+Changes since v1.3.27:
 
-- Test that a root which cannot be resolved is refused (Claude)
-- Test the file-system boundary without mounting anything (Claude)
-- Stay on the root's file system, and never delete across devices [patch] (Claude)
-- Refuse a root that reaches version-control metadata through a link [patch] (Claude)
-- Skip a group whose kept copy was swapped for a file link [patch] (Claude)
+- Skip a submodule's .git file instead of deleting its copies [patch] (Claude)
 
