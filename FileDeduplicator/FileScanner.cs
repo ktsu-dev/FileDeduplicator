@@ -80,8 +80,9 @@ internal static class FileScanner
 	/// Inside <c>.git</c>, every branch ref pointing at the same commit has identical content, and so
 	/// do the reflogs of branches created together. Treating those as duplicates deleted branches to
 	/// reclaim a few hundred bytes (ktsu-dev/FileDeduplicator#192). Matched on the directory's own
-	/// name, ignoring case, so a file whose path merely contains ".git" is still scanned, and so is a
-	/// <c>.git</c> <em>file</em> (the pointer a worktree or submodule leaves), which is not a directory.
+	/// name, ignoring case, so a file whose path merely contains ".git" is still scanned. A <c>.git</c>
+	/// <em>file</em> (the pointer a worktree or submodule leaves) is not a directory, so it is skipped
+	/// separately, through <see cref="IsGitFileName"/>.
 	/// <para>
 	/// A bare git repository can have any name, so it is recognised by its structure instead, in
 	/// <see cref="IsGitDirectory"/>. <c>CVS</c> and <c>_darcs</c> are in
@@ -119,6 +120,22 @@ internal static class FileScanner
 	/// <returns><see langword="true"/> when the directory is skipped by name.</returns>
 	internal static bool IsVersionControlDirectoryName(string name) =>
 		VersionControlDirectories.Contains(name) || CaseSensitiveVersionControlDirectories.Contains(name);
+
+	/// <summary>
+	/// Whether a file with the name <paramref name="name"/> is a gitfile, the <c>.git</c> pointer that
+	/// a submodule or worktree leaves in place of a <c>.git</c> directory.
+	/// </summary>
+	/// <remarks>
+	/// Git writes a submodule's gitfile with a relative path, <c>gitdir: ../.git/modules/lib</c>, so
+	/// every clone of one superproject holds a byte-identical copy. Deleting one detaches its
+	/// submodule, which git commands then resolve to the superproject, and <c>git checkout</c> cannot
+	/// bring the untracked file back (ktsu-dev/FileDeduplicator#220). No other tool writes a file by
+	/// this name, so it is matched on the name alone, ignoring case like the <c>.git</c> directory.
+	/// </remarks>
+	/// <param name="name">The file's own name, not its path.</param>
+	/// <returns><see langword="true"/> when the file is left out of the scan.</returns>
+	internal static bool IsGitFileName(string name) =>
+		string.Equals(name, ".git", StringComparison.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// Whether <paramref name="directory"/> is a git directory by structure: a <c>HEAD</c> file next
@@ -254,7 +271,10 @@ internal static class FileScanner
 			(ref entry) => entry.ToFullPath(),
 			WalkOptions)
 		{
-			ShouldIncludePredicate = (ref entry) => !entry.IsDirectory && !IsLinkEntry(ref entry),
+			ShouldIncludePredicate = (ref entry) =>
+				!entry.IsDirectory
+				&& !IsGitFileName(entry.FileName.ToString())
+				&& !IsLinkEntry(ref entry),
 			ShouldRecursePredicate = (ref entry) =>
 				!IsLinkEntry(ref entry)
 				&& !IsVersionControlDirectoryName(entry.FileName.ToString())
