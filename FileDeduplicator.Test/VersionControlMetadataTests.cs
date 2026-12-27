@@ -47,11 +47,10 @@ public sealed class VersionControlMetadataTests
 	[TestMethod]
 	public void TheScanStillReadsFilesWhoseNamesOnlyResembleMetadata()
 	{
-		// Arrange -- a worktree's ".git" is a file, and ".github" or "x.git" are ordinary directories
+		// Arrange -- ".github" or "x.git" are ordinary directories, and ".gitignore" an ordinary file
 		using TempTree tree = new();
 		AbsoluteFilePath[] expected =
 		[
-			tree.Write("worktree/.git", "gitdir: /elsewhere/.git/worktrees/w\n"),
 			tree.Write(".github/workflows/ci.yml", "on: push\n"),
 			tree.Write("mirror.git/HEAD", "ref: refs/heads/main\n"),
 			tree.Write(".gitignore", "bin/\n"),
@@ -62,6 +61,42 @@ public sealed class VersionControlMetadataTests
 
 		// Assert
 		CollectionAssert.AreEquivalent(expected, files.ToArray());
+	}
+
+	[TestMethod]
+	[DataRow(".git")]
+	[DataRow(".GIT")]
+	public void TheScanSkipsAGitFile(string gitfile)
+	{
+		// Arrange -- the pointer a submodule or worktree leaves in place of a .git directory
+		using TempTree tree = new();
+		AbsoluteFilePath outside = tree.Write("proj/readme.txt", "content");
+		_ = tree.Write($"proj/lib/{gitfile}", "gitdir: ../.git/modules/lib\n");
+		_ = tree.Write($"worktree/{gitfile}", "gitdir: /elsewhere/.git/worktrees/w\n");
+
+		// Act
+		IReadOnlyList<AbsoluteFilePath> files = FileScanner.ScanForFiles(tree.Root);
+
+		// Assert
+		CollectionAssert.AreEquivalent(new[] { outside }, files.ToArray());
+	}
+
+	[TestMethod]
+	public void DeduplicateLeavesTheSubmoduleGitfilesOfTwoClonesAlone()
+	{
+		// Arrange -- the reproduction from ktsu-dev/FileDeduplicator#220: git writes a submodule's
+		// gitfile with a relative path, so two clones of one project hold identical copies
+		using TempTree tree = new();
+		AbsoluteFilePath original = tree.Write("proj/lib/.git", "gitdir: ../.git/modules/lib\n");
+		AbsoluteFilePath copy = tree.Write("proj-copy/lib/.git", "gitdir: ../.git/modules/lib\n");
+
+		// Act
+		string output = ConsoleCapture.Normalize(ConsoleCapture.Run(new Deduplicate { PathString = tree.Root.WeakString }, "y"));
+
+		// Assert
+		Assert.IsTrue(TempTree.Exists(original), $"proj/lib/.git was deleted. Output was:\n{output}");
+		Assert.IsTrue(TempTree.Exists(copy), $"proj-copy/lib/.git was deleted. Output was:\n{output}");
+		Assert.DoesNotContain(".git", output, $"The run reported a gitfile. Output was:\n{output}");
 	}
 
 	[TestMethod]

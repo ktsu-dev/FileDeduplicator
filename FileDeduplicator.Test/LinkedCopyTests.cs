@@ -165,4 +165,20 @@ public sealed class LinkedCopyTests
 		CollectionAssert.AreEquivalent(new[] { fileLink, dirLink }, links);
 		Assert.HasCount(2, LinkIndex.Build(links).LinksTo(real.WeakString.As<AbsoluteFilePath>()));
 	}
+
+	[TestMethod]
+	public void DeduplicateKeepsTheCopyAGitFileLinkPointsTo()
+	{
+		using TempTree tree = new();
+		AbsoluteFilePath linked = tree.Write("releases/v2/application.bin", "release payload");
+		AbsoluteFilePath backup = tree.Write("backup/app.bin", "release payload");
+		string gitLink = Path.Combine(tree.Root.WeakString, ".git");
+		CreateFileLink(gitLink, linked.WeakString);
+
+		string output = Run(new Deduplicate { PathString = tree.Root.WeakString }, "y");
+
+		Assert.IsTrue(TempTree.Exists(linked), $"The copy the gitfile link points to was deleted. Output was:\n{output}");
+		Assert.IsFalse(TempTree.Exists(backup), $"The unlinked copy should have been deleted. Output was:\n{output}");
+		Assert.AreEqual("release payload", File.ReadAllText(gitLink));
+	}
 }
