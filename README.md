@@ -72,6 +72,8 @@ One file reached at two paths is not a duplicate of itself. A hardlink, a bind m
 
 Symlinks and junctions are not scanned or followed, since a link is not a second copy and a directory link can lead back to its own ancestor. Cloud-synced files and folders, such as OneDrive's, are scanned like any other: on Windows they are marked as reparse points too, but they are not links. A cloud file that is not stored locally is downloaded by the sync client when it is hashed.
 
+A link under the scanned folder is still noticed, so it is not broken. When a link leads to one copy in a group, or into a folder holding it, that copy is kept whatever its name, and the KEEP line names the link. When links lead to more than one copy in a group, no copy in that group is deleted.
+
 The copy being kept is checked again before each deletion. If a sync client or an editor rewrites it while the other copies are being deleted, the rest of the group is kept and reported as skipped, because each of them may now be the last copy of the content. After a group's last deletion the kept copy is re-hashed, and a change the quick check could not see is reported as an error.
 
 Deletion never leaves the scanned folder. Each path is resolved, following every link along it, immediately before it is deleted. If a directory under the root has been replaced by a link to somewhere else since the scan, for example while the confirmation prompt was open, the file is kept and reported as skipped.

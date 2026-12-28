@@ -13,7 +13,7 @@ using ktsu.Semantics.Paths;
 /// Every verb that talks about duplicates has to answer the same two questions -- which copy
 /// survives each group, and which copies do not -- and answer them identically, because the user
 /// reads one verb's answer and then acts on another's. Building the listing here, from the same
-/// <see cref="Deduplicator.SelectFileToKeep"/> the delete path uses, is what keeps the preview and
+/// <see cref="Deduplicator.SelectFileToKeep(DuplicateGroup)"/> the delete path uses, is what keeps the preview and
 /// the deletion from drifting apart.
 /// </remarks>
 internal static class DuplicateReport
@@ -33,20 +33,20 @@ internal static class DuplicateReport
 		{
 			listing.Add($"  Hash: {group.Hash[..12]}... ({FormatBytes(group.FileSize)}, {group.Files.Count} copies)");
 
-			if (!Deduplicator.IsDeletable(group))
+			if (Deduplicator.WhyNotDeletable(group) is string reason)
 			{
-				listing.Add("    Empty files are never deleted:");
+				listing.Add($"    {reason}:");
 				foreach (AbsoluteFilePath file in group.Files)
 				{
-					listing.Add($"    KEEP:   {file}");
+					listing.Add($"    KEEP:   {file}{LinkNote(group, file)}");
 				}
 
 				listing.Add(string.Empty);
 				continue;
 			}
 
-			AbsoluteFilePath keeper = Deduplicator.SelectFileToKeep(group.Files);
-			listing.Add($"    KEEP:   {keeper}");
+			AbsoluteFilePath keeper = Deduplicator.SelectFileToKeep(group);
+			listing.Add($"    KEEP:   {keeper}{LinkNote(group, keeper)}");
 
 			foreach (AbsoluteFilePath file in group.Files)
 			{
@@ -65,6 +65,18 @@ internal static class DuplicateReport
 
 		return new DeletionPlan(listing, fileCount, bytesReclaimable);
 	}
+
+	/// <summary>
+	/// Names the links that lead to a copy, so the listing shows why it is kept
+	/// (ktsu-dev/FileDeduplicator#200).
+	/// </summary>
+	/// <param name="group">The copy's group.</param>
+	/// <param name="file">The copy.</param>
+	/// <returns>The note to append to the copy's line, or an empty string when no link leads to it.</returns>
+	private static string LinkNote(DuplicateGroup group, AbsoluteFilePath file) =>
+		group.LinkedFrom.TryGetValue(file, out IReadOnlyList<string>? links)
+			? $"  (linked from {string.Join(", ", links)})"
+			: string.Empty;
 
 	/// <summary>
 	/// Writes a listing produced by <see cref="PlanDeletions"/> to the console.

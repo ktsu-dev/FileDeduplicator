@@ -17,6 +17,7 @@ internal sealed class DuplicateScan
 		Dictionary<AbsoluteFilePath, string> fileHashes,
 		IReadOnlyList<AbsoluteFilePath> uniqueSize,
 		Dictionary<string, List<AbsoluteFilePath>> hashGroups,
+		LinkIndex links,
 		string? realRoot)
 	{
 		RealRoot = realRoot;
@@ -24,7 +25,7 @@ internal sealed class DuplicateScan
 		FileHashes = fileHashes;
 		UniqueSize = uniqueSize;
 		HashGroups = hashGroups;
-		Duplicates = Deduplicator.FindDuplicates(hashGroups);
+		Duplicates = Deduplicator.FindDuplicates(hashGroups, links);
 	}
 
 	/// <summary>
@@ -60,7 +61,8 @@ internal sealed class DuplicateScan
 		string? realRoot = Deduplicator.ResolveRoot(root);
 
 		Console.WriteLine("Discovering files...");
-		IReadOnlyList<AbsoluteFilePath> files = FileScanner.ScanForFiles(root);
+		List<string> links = [];
+		IReadOnlyList<AbsoluteFilePath> files = FileScanner.ScanForFiles(root, links);
 		Console.WriteLine($"Found {files.Count} file(s).");
 		Console.WriteLine();
 
@@ -73,6 +75,6 @@ internal sealed class DuplicateScan
 		Dictionary<AbsoluteFilePath, string> fileHashes = FileHasher.HashPossibleDuplicates(files, out IReadOnlyList<AbsoluteFilePath> uniqueSize);
 		Console.WriteLine();
 
-		return new DuplicateScan(files, fileHashes, uniqueSize, Deduplicator.GroupByHash(fileHashes), realRoot);
+		return new DuplicateScan(files, fileHashes, uniqueSize, Deduplicator.GroupByHash(fileHashes), LinkIndex.Build(links), realRoot);
 	}
 }
